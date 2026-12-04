@@ -7,11 +7,9 @@
   },
   "DAGSR01P": {
    "nombre": "Medidor de entrada (red)",
-   "ultima": "2026-12-04 18:45",
-   "ok": false,
-   "intento": "2026-12-04 20:20",
-   "error": "equipo de comunicación inalcanzable"
+   "ultima": "2026-12-04 20:15",
+   "ok": true
   }
  },
- "actualizado": "2026-12-04 20:20"
+ "actualizado": "2026-12-04 20:25"
 }
