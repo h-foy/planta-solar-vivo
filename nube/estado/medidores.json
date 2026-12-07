@@ -4,16 +4,16 @@
    "nombre": "Medidor de la planta solar",
    "ultima": "2026-12-07 04:30",
    "ok": false,
-   "intento": "2026-12-07 04:35",
+   "intento": "2026-12-07 04:40",
    "error": "el equipo de comunicación rechazó la conexión (ocupado o sin servicio)"
   },
   "DAGSR01P": {
    "nombre": "Medidor de entrada (red)",
    "ultima": "2026-12-07 00:45",
    "ok": false,
-   "intento": "2026-12-07 04:35",
+   "intento": "2026-12-07 04:40",
    "error": "el equipo de comunicación rechazó la conexión (ocupado o sin servicio)"
   }
  },
- "actualizado": "2026-12-07 04:35"
+ "actualizado": "2026-12-07 04:40"
 }
