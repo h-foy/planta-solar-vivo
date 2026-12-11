@@ -7,11 +7,9 @@
   },
   "DAGSR01P": {
    "nombre": "Medidor de entrada (red)",
-   "ultima": "2026-12-11 11:00",
-   "ok": false,
-   "intento": "2026-12-11 11:15",
-   "error": "el equipo de comunicación rechazó la conexión (ocupado o sin servicio)"
+   "ultima": "2026-12-11 11:15",
+   "ok": true
   }
  },
- "actualizado": "2026-12-11 11:15"
+ "actualizado": "2026-12-11 11:20"
 }
