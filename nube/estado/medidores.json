@@ -2,16 +2,14 @@
  "medidores": {
   "AGRIM02P": {
    "nombre": "Medidor de la planta solar",
-   "ultima": "2026-12-11 06:00",
+   "ultima": "2026-12-11 06:15",
    "ok": true
   },
   "DAGSR01P": {
    "nombre": "Medidor de entrada (red)",
-   "ultima": "2026-12-10 14:30",
-   "ok": false,
-   "intento": "2026-12-11 06:10",
-   "error": "equipo de comunicación inalcanzable"
+   "ultima": "2026-12-11 06:15",
+   "ok": true
   }
  },
- "actualizado": "2026-12-11 06:10"
+ "actualizado": "2026-12-11 06:15"
 }
