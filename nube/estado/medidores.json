@@ -3,15 +3,17 @@
   "AGRIM02P": {
    "nombre": "Medidor de la planta solar",
    "ultima": "2026-12-13 19:00",
-   "ok": true
+   "ok": false,
+   "intento": "2026-12-13 19:10",
+   "error": "el equipo de comunicación rechazó la conexión (ocupado o sin servicio)"
   },
   "DAGSR01P": {
    "nombre": "Medidor de entrada (red)",
    "ultima": "2026-12-13 16:00",
    "ok": false,
-   "intento": "2026-12-13 19:05",
+   "intento": "2026-12-13 19:10",
    "error": "el equipo de comunicación rechazó la conexión (ocupado o sin servicio)"
   }
  },
- "actualizado": "2026-12-13 19:05"
+ "actualizado": "2026-12-13 19:10"
 }
