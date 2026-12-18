@@ -9,9 +9,9 @@
    "nombre": "Medidor de entrada (red)",
    "ultima": "2026-12-18 07:45",
    "ok": false,
-   "intento": "2026-12-18 08:00",
-   "error": "el equipo de comunicación rechazó la conexión (ocupado o sin servicio)"
+   "intento": "2026-12-18 08:05",
+   "error": "equipo de comunicación inalcanzable"
   }
  },
- "actualizado": "2026-12-18 08:00"
+ "actualizado": "2026-12-18 08:05"
 }
