@@ -328,6 +328,13 @@ if (D.archive){
                : bad.length === 1 ? (nb < n ? 'El '+bad[0]+' no responde desde las '+bLast+'; el otro medidor sigue al día (lecturas hasta las '+D.last+').'
                                             : 'Sin lecturas nuevas desde las '+D.last+': el '+bad[0]+' no responde.')
                : 'Sin lecturas nuevas desde las '+D.last+'.';
+    // both meters down today: mark on the chart the stretch from the last reading up to the latest connection attempt
+    if (!prevDay && bad.length === 2){
+      const tm = s => s && s.slice(0,10) === todayAR ? +s.slice(11,13)*60 + +s.slice(14,16) : -1;
+      const att = Math.max(minsNow, ...order.map(([k]) => tm(j.medidores[k] && j.medidores[k].intento)));
+      OUTAGE = {from: minsLast/15, to: Math.min(96, Math.max(minsLast/15 + 1, Math.ceil(att/15)))};
+      draw();
+    }
     document.getElementById('staleText').innerHTML = esc(head)+'<br>'+lines.join('<br>')+'<br><small>La página se pondrá al día sola cuando vuelva la conexión.</small>';
     document.getElementById('stale').classList.add('on');
   }).catch(() => {});
@@ -389,6 +396,7 @@ function pivEstText(d, i, unit){
   return n === 0 ? 'sin pivotes operando' : '&asymp; '+n+(n === 1 ? ' pivote operando' : ' pivotes operando');
 }
 let PRINTING = false;
+let OUTAGE = null;   // {from,to} in 15-min slots of today, set when both meters are down (see the stale check)
 function niceStep(range, target){
   const raw = range/target, p = Math.pow(10, Math.floor(Math.log10(raw)));
   const m = raw/p; return (m<=1?1:m<=2?2:m<=2.5?2.5:m<=5?5:10)*p;
@@ -453,6 +461,18 @@ function chart(el, d, slots, labelEvery, labelFn, tipLabel, opt){
       else if (xb-xa > 62) s += tx+' y="'+(pt+12)+'">sin medidor</text>'+tx+' y="'+(pt+25)+'">de entrada</text>';
       else if (xb-xa > 14){ const tl = '<text x="'+(xa+3)+'" text-anchor="start" font-size="10.5" fill="'+col('--ink2')+'"';   // narrow (phone): run into the blank area to the right
         s += tl+' y="'+(pt+12)+'">sin medidor</text>'+tl+' y="'+(pt+25)+'">de entrada</text>'; } } }
+  // both meters down (today's view only): nothing has arrived since the last reading, so shade up to the latest attempt
+  if (OUTAGE && unit === 'kW' && slots === 96 && !opt.ticks){
+    const xa = pl + OUTAGE.from*bw, xb = pl + OUTAGE.to*bw, wd = xb - xa, cR = '#C0392B';
+    s += '<defs><pattern id="'+el+'out" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)"><line x1="0" y1="0" x2="0" y2="6" stroke="'+cR+'" stroke-width="1.4" stroke-opacity="0.25"/></pattern></defs>';
+    s += '<rect x="'+xa+'" y="'+pt+'" width="'+wd+'" height="'+ih+'" fill="'+cR+'" fill-opacity="0.07"/>';
+    s += '<rect x="'+xa+'" y="'+pt+'" width="'+wd+'" height="'+ih+'" fill="url(#'+el+'out)"/>';
+    s += '<rect x="'+xa+'" y="'+(pt+ih)+'" width="'+wd+'" height="3" fill="'+cR+'"/>';
+    const late = xa > pl + iw - 150;   // late in the day: label ends at the band's right edge instead
+    const tl = '<text x="'+(late ? xb-3 : xa+3)+'" text-anchor="'+(late ? 'end' : 'start')+'" font-size="10.5" font-weight="600" fill="#A93226"';
+    const ly = iw < 480 ? pt+30 : pt+12;   // narrow (phone): below the 'sin datos solares' label so they don't touch
+    s += tl+' y="'+ly+'">&#10007; sin conexión</text>'+tl+' y="'+(ly+13)+'">ningún medidor responde</text>';
+  }
   // rounded-end bar path: rounded at the far end only, anchored to the baseline
   const bar = (x, y1, y2, c, roundTop) => {
     const h = Math.abs(y2-y1); if (h < .5) return '';
