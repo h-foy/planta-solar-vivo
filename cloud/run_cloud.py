@@ -220,7 +220,10 @@ def main():
         step('read today', ['sl7000_prn.py', '--date', 'today', '--outdir', OUT,
                             '--gaps', GAPS])
         update_status(now, LAST_OUTPUT.get('read today', ''))
-    if step('build page', ['make_live_page.py', OUT, PAGE_DIR, '--history', DATA], 120):
+    # from 01:00 the page shows today even if no meter has answered yet; before that yesterday stays up
+    # a little longer, so a short delay after midnight neither empties the page nor trips the status flag
+    show_today = ['--today', f'{now:%Y%m%d}'] if now.hour >= 1 else []
+    if step('build page', ['make_live_page.py', OUT, PAGE_DIR, '--history', DATA, *show_today], 120):
         say(f'Page state now: {page_state(full=True)}')
     update_flag(dt.datetime.now())
 

@@ -82,24 +82,24 @@ def previous_grid(prev_page, date_iso):
 
 def history(dirs, today, ndays=4):
     """15-minute kWh values (96 per day) for the ndays finished days before `today` (YYYYMMDD), oldest first.
-    A day counts once the grid meter (DAGSR01P) has its full-day file; the solar meter's values are
-    used as far as they go (full file, else the partial saved when the day ended) and are None after that."""
-    days = grid_days(dirs)
+    Each meter's values are used as far as they go (full file, else the partial saved when the day ended)
+    and are None after that."""
+    days = shown_days(dirs)
     t0 = dt.datetime.strptime(today, '%Y%m%d')
     out = []
     for k in range(ndays, 0, -1):
         day = (t0 - dt.timedelta(days=k)).strftime('%Y%m%d')
         if day not in days:
             continue
-        ds = parse(days[day]['DAGSR01P'])
-        n = min(len(ds), 96)
+        ds = day_grid(days[day])
+        n = len(ds)
         sol = day_solar(days[day])
         vals = {'sol': [], 'inj': [], 'grd': []}
         for i in range(96):
             ok = i < n
-            vals['sol'].append(sol[i] if ok and i < len(sol) else None)
-            vals['inj'].append(round(ds[i][0], 3) if ok else None)
-            vals['grd'].append(round(ds[i][1], 3) if ok else None)
+            vals['sol'].append(sol[i] if i < len(sol) else None)
+            vals['inj'].append(ds[i][0] if ok else None)
+            vals['grd'].append(ds[i][1] if ok else None)
         out.append({'date': f'{day[:4]}-{day[4:6]}-{day[6:]}', **vals})
     return out
 
@@ -123,8 +123,17 @@ def camera_url():
     return url if url.startswith('https://') else ''
 
 
-def build(src, dest, snapshot=False, hist_dirs=(), prev_page=None):
-    day, ag_p, ds_p = newest_pair(src)
+def build(src, dest, snapshot=False, hist_dirs=(), prev_page=None, today=None):
+    """today ('YYYYMMDD'): show this day even when no meter has answered yet (the page then says so);
+    without it the newest day that has readings is shown."""
+    try:
+        day, ag_p, ds_p = newest_pair(src)
+    except SystemExit:
+        if not today:
+            raise
+        day, ag_p, ds_p = today, None, None
+    if today and day < today:
+        day, ag_p, ds_p = today, None, None
     date_iso = f'{day[:4]}-{day[4:6]}-{day[6:]}'
     r3 = lambda x: round(x, 3)
     grid = [(r3(r[0]), r3(r[1])) for r in parse(ds_p)][:96] if ds_p else []
@@ -139,11 +148,13 @@ def build(src, dest, snapshot=False, hist_dirs=(), prev_page=None):
     ns = len(sol)                                   # intervals with solar data
     ng = len(grid)                                  # intervals with grid data
     n = max(ns, ng)                                 # newest reading of either meter
-    if n == 0:
+    if n == 0 and day != today:
         raise SystemExit('no readings yet for %s' % date_iso)
     inj = [g[0] for g in grid]
     grd = [g[1] for g in grid]
     hhmm = lambda k: '24:00' if k == 96 else (dt.datetime.strptime(day, '%Y%m%d') + dt.timedelta(minutes=15 * k)).strftime('%H:%M')
+    if not snapshot and hist_dirs:                  # before the history is read, so the day just ended is in it
+        save_partial(os.path.join(dest, 'index.html'), date_iso, [d for d in hist_dirs if d])
     data = {
         'date': date_iso,
         'n': n,
@@ -158,6 +169,9 @@ def build(src, dest, snapshot=False, hist_dirs=(), prev_page=None):
         'cam': camera_url(),
         'hist': history([src, *hist_dirs], day),
     }
+    before = _previous_page(prev_page, date_iso) if prev_page else None
+    if before and {**before, 'built': ''} == {**data, 'built': ''}:
+        data['built'] = before['built']             # nothing new: keep the time of the last real change
     html = render(data)
     if snapshot:   # page body only (the publisher adds its own document skeleton)
         for tag in ('<!doctype html>', '<html lang="es-AR">', '<head>', '</head>', '<body>', '</body>', '</html>',
@@ -167,8 +181,6 @@ def build(src, dest, snapshot=False, hist_dirs=(), prev_page=None):
         html = html.strip() + '\n'
     os.makedirs(dest, exist_ok=True)
     out = os.path.join(dest, 'index.html')
-    if not snapshot and hist_dirs:
-        save_solar_partial(out, date_iso, [d for d in hist_dirs if d])
     tmp = out + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
         f.write(html)
@@ -214,6 +226,31 @@ def grid_days(dirs):
             for k, v in _day_files(dirs).items() if 'DAGSR01P' in v}
 
 
+def shown_days(dirs):
+    """Like grid_days, plus the days of which only the part published before the meters stopped answering exists."""
+    out = {}
+    for k, v in _day_files(dirs).items():
+        e = {m: v.get(m) for m in ('DAGSR01P', 'AGRIM02P', 'parcial')}
+        if e['DAGSR01P'] or (e['parcial'] and (day_grid(e) or day_solar(e))):
+            out[k] = e
+    return out
+
+
+def day_grid(entry):
+    """Grid meter (injected, bought) kWh per 15 min for a finished day: the full-day file when it exists,
+    otherwise the part that was published before the meter stopped answering, else []."""
+    if entry.get('DAGSR01P'):
+        return [(round(r[0], 3), round(r[1], 3)) for r in parse(entry['DAGSR01P'])][:96]
+    if entry.get('parcial'):
+        try:
+            with open(entry['parcial'], encoding='utf-8') as f:
+                j = json.load(f)
+            return [(round(float(a), 3), round(float(b), 3)) for a, b in zip(j.get('inj', []), j.get('grd', []))][:96]
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+    return []
+
+
 def day_solar(entry):
     """Solar kWh per 15 min for a finished day: the full-day file when it exists, otherwise the part
     that was published before the solar meter stopped answering (saved when the day ended), else []."""
@@ -228,10 +265,10 @@ def day_solar(entry):
     return []
 
 
-def save_solar_partial(prev_page, new_date_iso, hist_dirs):
-    """When the page moves on to a new day while the solar data of the day it showed was still short,
-    keep that day's published solar values next to the archive (data/YYYY/YYYYMMDD_solar_parcial.json),
-    so the day's own page can show them until the meter answers and its full-day file replaces them."""
+def save_partial(prev_page, new_date_iso, hist_dirs):
+    """When the page moves on to a new day while the day it showed was still short of readings (either meter),
+    keep that day's published values next to the archive (data/YYYY/YYYYMMDD_solar_parcial.json), so the
+    5-day chart and the day's own page can show them until the meters' full-day files replace them."""
     try:
         with open(prev_page, encoding='utf-8') as f:
             old = json.loads(re.search(r'const D = (\{.*?\});\n', f.read(), re.S).group(1))
@@ -240,19 +277,20 @@ def save_solar_partial(prev_page, new_date_iso, hist_dirs):
     date = old.get('date', '')
     if not date or date >= new_date_iso or old.get('archive') or not hist_dirs:
         return
-    sol = old.get('sol', [])[:old.get('ns', len(old.get('sol', [])))]
-    if len(sol) >= 96:
-        return
+    sol, grid = previous_solar(prev_page, date), previous_grid(prev_page, date)
     day = date.replace('-', '')
-    entry = grid_days(hist_dirs).get(day, {})
-    if entry.get('AGRIM02P') or len(day_solar(entry)) >= len(sol):
+    entry = _day_files(hist_dirs).get(day, {})
+    have_sol, have_grid = day_solar(entry), day_grid(entry)
+    if len(sol) <= len(have_sol) and len(grid) <= len(have_grid):
         return
+    sol, grid = max(sol, have_sol, key=len), max(grid, have_grid, key=len)
     folder = os.path.join(hist_dirs[0], day[:4])
     os.makedirs(folder, exist_ok=True)
     with open(os.path.join(folder, day + PARTIAL_SUFFIX), 'w', encoding='utf-8') as f:
-        json.dump({'date': date, 'sol': sol, 'nota': 'Datos solares publicados hasta que el medidor dejó de responder; '
-                   'se reemplazan solos por el archivo del día completo cuando vuelva la conexión.'}, f, ensure_ascii=False)
-    print(f'{date}: solar meter short ({len(sol)}/96), published values kept in {day + PARTIAL_SUFFIX}')
+        json.dump({'date': date, 'sol': sol, 'inj': [g[0] for g in grid], 'grd': [g[1] for g in grid],
+                   'nota': 'Datos publicados hasta que los medidores dejaron de responder; '
+                   'se reemplazan solos por los archivos del día completo cuando vuelva la conexión.'}, f, ensure_ascii=False)
+    print(f'{date}: day short (solar {len(sol)}/96, grid {len(grid)}/96), published values kept in {day + PARTIAL_SUFFIX}')
 
 
 def write_if_changed(path, text):
@@ -272,24 +310,21 @@ def write_if_changed(path, text):
 def build_day_pages(dirs, dest):
     """One page per archived day: <dest>/dias/YYYY-MM-DD.html, plus dias/index.json (list of dates).
     A page is only rewritten when its content changes, so the repository does not churn."""
-    days = grid_days(dirs)
+    days = shown_days(dirs)
     out_dir = os.path.join(dest, 'dias')
     os.makedirs(out_dir, exist_ok=True)
     written = 0
     hhmm = lambda k: '24:00' if k >= 96 else f'{k // 4:02d}:{k % 4 * 15:02d}'
     for day in sorted(days):
-        ds = parse(days[day]['DAGSR01P'])
-        n = min(len(ds), 96)
-        if n < 96:
-            continue                                   # the grid meter's day must be complete
+        ds = day_grid(days[day])                       # may be short, like the solar data: the page says so
+        n, ng = 96, len(ds)
         sol = day_solar(days[day])
-        ns = min(len(sol), n)
-        r3 = lambda x: round(x, 3)
+        ns = len(sol)
         data = {
-            'date': f'{day[:4]}-{day[4:6]}-{day[6:]}', 'n': n, 'ns': ns, 'last': '24:00',
-            'solLast': hhmm(ns) if ns else '',
-            'built': '', 'sol': sol[:ns], 'inj': [r3(r[0]) for r in ds[:n]],
-            'grd': [r3(r[1]) for r in ds[:n]], 'snapshot': False, 'archive': True, 'cam': '',
+            'date': f'{day[:4]}-{day[4:6]}-{day[6:]}', 'n': n, 'ns': ns, 'ng': ng, 'last': '24:00',
+            'solLast': hhmm(ns) if ns else '', 'gridLast': hhmm(ng) if ng else '',
+            'built': '', 'sol': sol[:ns], 'inj': [r[0] for r in ds],
+            'grd': [r[1] for r in ds], 'snapshot': False, 'archive': True, 'cam': '',
             'hist': history(dirs, day),
         }
         if write_if_changed(os.path.join(out_dir, data['date'] + '.html'), render(data)):
@@ -563,6 +598,7 @@ const hhmm = m => String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padS
 // n: newest reading of either meter; ns / ng: intervals with solar / grid data; nb: intervals with both
 const N = 96, n = D.n, ns = (D.ns==null ? n : D.ns), ng = (D.ng==null ? n : D.ng), nb = Math.min(ns, ng);
 const bLast = hhmm(nb*15);
+const none = !D.archive && n === 0;   // today, before any meter has answered
 const q = {sol:[],inj:[],grd:[],onsite:[]};
 for (let i=0;i<N;i++){
   const g = i<ng ? D.grd[i] : null, j = i<ng ? D.inj[i] : null, s = i<ns ? D.sol[i] : null;
@@ -584,7 +620,7 @@ W.use = W.onsite + W.grd;
 // ---- header ----
 const dObj = new Date(D.date+'T12:00:00');
 const dTxt = dObj.toLocaleDateString('es-AR',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
-document.getElementById('sub').innerHTML = dTxt + (D.archive ? (ns < n ? ' &middot; <b>día incompleto</b>: '+(ns ? 'datos solares hasta las '+D.solLast : 'sin datos solares')+' (el medidor de la planta solar no respondió; se completará solo)' : ' &middot; <b>día completo</b>') : ' &middot; lecturas hasta las <b>'+D.last+'</b>');
+document.getElementById('sub').innerHTML = dTxt + (none ? ' &middot; <b>todavía sin lecturas</b>' : D.archive ? (ng < n ? ' &middot; <b>día incompleto</b>: '+(ng ? 'datos de la red hasta las '+D.gridLast : 'sin datos de la red')+', '+(ns >= n ? 'datos solares completos' : ns ? 'datos solares hasta las '+D.solLast : 'sin datos solares')+' (los medidores no respondieron; se completará solo)' : ns < n ? ' &middot; <b>día incompleto</b>: '+(ns ? 'datos solares hasta las '+D.solLast : 'sin datos solares')+' (el medidor de la planta solar no respondió; se completará solo)' : ' &middot; <b>día completo</b>') : ' &middot; lecturas hasta las <b>'+D.last+'</b>');
 if (D.archive){
   document.querySelector('header h1').textContent = 'Planta solar · informe del día';
   document.title = 'Planta Solar · ' + D.date;
@@ -602,6 +638,8 @@ if (D.archive){
   let msg = '';
   if (D.date < todayAR) {
     if (minsNow > 7*60+30) msg = 'Se muestra el '+dTxt+'. Todavía no llegaron lecturas de hoy.';
+  } else if (none) {
+    msg = 'Todavía no llegaron lecturas de hoy. Puede haber un problema de conexión con los medidores; la página se pondrá al día sola.';
   } else if (minsNow - minsLast > 50) {
     msg = 'Sin lecturas nuevas desde las '+D.last+'. Puede haber un problema de conexión con los medidores; la página se pondrá al día sola.';
   } else if (n - ns >= 2) {
@@ -626,6 +664,7 @@ if (D.archive){
     const bad = order.filter(([k]) => j.medidores[k] && !j.medidores[k].ok).map(([, nm]) => nm.toLowerCase());
     if (prevDay && !bad.length && !msg) return;
     const head = prevDay ? 'Todavía no hay lecturas de hoy. Se muestra el '+dTxt+' (lecturas hasta las '+D.last+').'+(bad.length === 2 ? ' Los dos medidores no responden.' : bad.length === 1 ? ' El '+bad[0]+' no responde.' : '')
+               : none ? 'Todavía no hay lecturas de hoy.'+(bad.length === 2 ? ' Los dos medidores no responden.' : bad.length === 1 ? ' El '+bad[0]+' no responde.' : '')
                : bad.length === 2 ? 'Sin lecturas nuevas desde las '+D.last+': los dos medidores no responden.'
                : bad.length === 1 ? (nb < n ? 'El '+bad[0]+' no responde desde las '+bLast+'; el otro medidor sigue al día (lecturas hasta las '+D.last+').'
                                             : 'Sin lecturas nuevas desde las '+D.last+': el '+bad[0]+' no responde.')
@@ -670,7 +709,7 @@ const RT = rset(TT), RW = nb<n ? rset(W) : RT;
 const tiles = [
   ['Consumo total del sitio', fmt(nb<n ? RW.use : RT.use,0)+'<small>kWh</small>', nb<n ? 'hasta las '+bLast+(ns<ng ? ' (falta el dato solar)' : ' (falta el dato de la red)') : 'solar consumida + comprada a la red', null],
   ['Comprada a la red', fmt(RT.grd,0)+'<small>kWh</small>', gridNote || ('Dependencia de la red '+pct(RW.grd,RW.use)+upto), '--grid-in'],
-  ['Solar consumida en sitio', fmt(RT.onsite,0)+'<small>kWh</small>', solNote || gridNote || ('Autoconsumo '+pct(RT.onsite,RT.sol)), '--onsite'],
+  ['Solar consumida en sitio', fmt(RT.onsite,0)+'<small>kWh</small>', (ng < ns ? gridNote : solNote) || gridNote || ('Autoconsumo '+pct(RT.onsite,RT.sol)), '--onsite'],
   ['Producción solar', fmt(RT.sol,0)+'<small>kWh</small>', solNote || (D.archive ? 'Pico '+fmt(peakKw,0)+' kW a las '+hhmm(peakI*15+15) : 'Ahora aprox. '+fmt(lastKw,0)+' kW'), '--solar'],
   ['Inyectada a la red', fmt(RT.inj,0)+'<small>kWh</small>', ng<n ? gridNote : pct(RW.inj,RW.sol)+' de la producción solar'+upto, '--inject'],
   ['Cobertura solar', pct(RW.onsite,RW.use), 'del consumo cubierto por solar'+upto, null],
@@ -678,6 +717,7 @@ const tiles = [
       ? 'la planta produjo más energía de la que consumió el sitio'+upto
       : 'la planta produjo el equivalente a esta parte del consumo del sitio'+upto) : 'sin consumo todavía', null, 'wide'],
 ];
+if (none) for (const t of tiles){ t[1] = '–'; t[2] = 'sin lecturas todavía'; }
 document.getElementById('tiles').innerHTML = tiles.map(([k,v,d,c,w]) =>
   '<div class="tile'+(w?' '+w:'')+'"><div class="k">'+(c?'<span class="sw" style="background:var('+c+')"></span>':'')+k+
   '</div><div class="v">'+v+'</div><div class="d">'+d+'</div></div>').join('');
@@ -698,7 +738,9 @@ function pivEstText(d, i, unit){
   return n === 0 ? 'sin pivotes operando' : '&asymp; '+n+(n === 1 ? ' pivote operando' : ' pivotes operando');
 }
 let PRINTING = false;
-let OUTAGE = null;   // {from,to} in 15-min slots of today, set when both meters are down (see the stale check)
+// {from,to} in 15-min slots with no meter at all: on today's page set when both are down (see the stale check),
+// on a past day the stretch after the last reading of either meter
+let OUTAGE = D.archive && Math.max(ns, ng) < 96 ? {from:Math.max(ns, ng), to:96} : null;
 function niceStep(range, target){
   const raw = range/target, p = Math.pow(10, Math.floor(Math.log10(raw)));
   const m = raw/p; return (m<=1?1:m<=2?2:m<=2.5?2.5:m<=5?5:10)*p;
@@ -711,7 +753,7 @@ function chart(el, d, slots, labelEvery, labelFn, tipLabel, opt){
   const iw = W-pl-pr, ih = Hh-pt-pb;
   let up = 0, dn = 0;
   for (let i=0;i<slots;i++){ up = Math.max(up,(d.onsite[i]||0)+(d.grd[i]||0), d.sol[i]||0); dn = Math.max(dn, d.inj[i]||0); }
-  if (up===0) up = 1;
+  if (up===0) up = none ? 100 : 1;   // no readings yet: a plain 0-100 axis
   const step = niceStep(up+dn, 5);
   const top = Math.ceil(up/step)*step, bot = dn>0 ? Math.ceil(dn/step)*step : 0;
   const y = v => pt + (top - v)/(top+bot)*ih;
@@ -763,7 +805,7 @@ function chart(el, d, slots, labelEvery, labelFn, tipLabel, opt){
       else if (xb-xa > 62) s += tx+' y="'+(pt+12)+'">sin medidor</text>'+tx+' y="'+(pt+25)+'">de entrada</text>';
       else if (xb-xa > 14){ const tl = '<text x="'+(xa+3)+'" text-anchor="start" font-size="10.5" fill="'+col('--ink2')+'"';   // narrow (phone): run into the blank area to the right
         s += tl+' y="'+(pt+12)+'">sin medidor</text>'+tl+' y="'+(pt+25)+'">de entrada</text>'; } } }
-  // both meters down (today's view only): nothing has arrived since the last reading, so shade up to the latest attempt
+  // both meters down (single-day view only): nothing has arrived since the last reading, so shade up to the latest attempt
   if (OUTAGE && unit === 'kW' && slots === 96 && !opt.ticks){
     const xa = pl + OUTAGE.from*bw, xb = pl + OUTAGE.to*bw, wd = xb - xa, cR = '#C0392B';
     s += '<defs><pattern id="'+el+'out" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)"><line x1="0" y1="0" x2="0" y2="6" stroke="'+cR+'" stroke-width="1.4" stroke-opacity="0.25"/></pattern></defs>';
@@ -871,11 +913,14 @@ const F = (function(){
   const dayUse = d => { if (!(d.grd||[]).some(x => x!=null)) return null;
     let u = tot(d.grd); for (let i=0;i<96;i++) if (d.sol[i]!=null && d.inj[i]!=null) u += Math.max(0, d.sol[i]-d.inj[i]); return u; };
   const rows = hist.map(d => { const u = dayUse(d); return [d.date, tot(d.sol), tot(d.grd), tot(d.inj), false, u, u>0 ? tot(d.sol)/u : null]; });
-  rows.push([D.date, T.sol, T.grd, T.inj, true, RW.use, RW.use>0 ? RW.sol/RW.use : null]);   // same numbers as the tiles
+  // a past day cut short because the grid meter did not answer: no consumption or ratio, they would mislead
+  const cut = new Set(hist.filter(d => (d.grd||[]).some(x => x==null)).map(d => d.date));
+  for (const r of rows) if (cut.has(r[0])) r[5] = r[6] = null;
+  rows.push(none ? [D.date, null, null, null, true, null, null] : [D.date, T.sol, T.grd, T.inj, true, RW.use, RW.use>0 ? RW.sol/RW.use : null]);   // same numbers as the tiles
   const partial = !D.archive;
   let tb = '<table><thead><tr><th>Día</th><th>Solar</th><th>Comprada a la red</th><th>Inyectada</th><th>Consumo total</th><th>Solar ÷ consumo</th></tr></thead><tbody>';
   for (const [iso,a,b,c,today,u,r] of rows)
-    tb += '<tr><td'+(today?' class="today"':'')+'>'+dname(iso)+(today && !D.archive ?' (hasta '+D.last+')':'')+'</td><td>'+fmt(a,0)+'</td><td>'+fmt(b,0)+'</td><td>'+fmt(c,0)+'</td><td>'+(u==null?'–':fmt(u,0))+'</td>'+
+    tb += '<tr><td'+(today?' class="today"':'')+'>'+dname(iso)+(none && today ? ' (sin lecturas)' : today && !D.archive ?' (hasta '+D.last+')' : cut.has(iso) ? ' (incompleto)' : '')+'</td><td>'+fmt(a,0)+'</td><td>'+fmt(b,0)+'</td><td>'+fmt(c,0)+'</td><td>'+(u==null?'–':fmt(u,0))+'</td>'+
           (today && partial ? '<td class="parcial" title="Día en curso: no comparable con días completos">'+(r==null?'–':Math.round(r*100)+'%')+'<br><small>parcial</small></td>'
                             : '<td><b>'+(r==null?'–':Math.round(r*100)+'%')+'</b></td>')+'</tr>';
   document.getElementById('days5').innerHTML = tb + '</tbody></table>';
@@ -1064,10 +1109,10 @@ for (let h=0;h<HR.length;h++){
   const partial = (h+1)*4 > n;
   t += '<tr><td>'+hhmm(h*60)+(partial ? ' <small>(hasta '+D.last+')</small>' : '')+'</td><td>'+fmt(r.sol)+'</td><td>'+fmt(r.onsite)+'</td><td>'+fmt(r.grd)+'</td><td>'+fmt(r.inj)+'</td><td>'+fmt(r.use)+'</td></tr>';
 }
-const tsum = TT;
+const tsum = none ? {} : TT;
 t += '</tbody><tfoot><tr><td>Total</td><td>'+fmt(tsum.sol)+'</td><td>'+fmt(tsum.onsite)+'</td><td>'+fmt(tsum.grd)+'</td><td>'+fmt(tsum.inj)+'</td><td>'+fmt(tsum.use)+'</td></tr></tfoot>';
 document.getElementById('tbl').innerHTML = t;
-document.getElementById('tblSub').textContent = 'kWh por hora · ' + (D.archive ? (ns < n ? 'solar hasta las '+(D.solLast||'00:00') : 'día completo') : 'hasta las '+D.last);
+document.getElementById('tblSub').textContent = 'kWh por hora · ' + (none ? 'todavía sin lecturas' : D.archive ? (ng < n ? 'día incompleto' : ns < n ? 'solar hasta las '+(D.solLast||'00:00') : 'día completo') : 'hasta las '+D.last);
 { const tb = document.getElementById('tblBox');
   tb.addEventListener('toggle', () => { document.getElementById('tblLabel').textContent = tb.open ? 'Tabla por hora (abierta)' : 'Ver tabla por hora'; }); }
 
@@ -1292,7 +1337,7 @@ function renderPiv5(){
   const notes = [];
   days.forEach((d, k) => { let sl = 0, pks = 0, used = 0; const lim = d.today && !D.archive ? Math.max(0, D.n || 0) : 96;
     for (let p=0;p<PIV.n;p++){ let c = 0; for (let i=0;i<lim;i++) if (d.on[p][i]){ c++; if (i >= 72 && i < 92) pks++; } sl += c; if (c) used++; }
-    tb += '<tr><td'+(d.today ? ' class="today"' : '')+'>'+dname(d.date)+(d.today && !D.archive ? ' (hasta '+D.last+')' : '')+'</td><td>'+fh(sl/4)+'</td><td>'+fmt(sl/4*PIV.kw,0)+'</td><td>'+fh(pks/4)+'</td><td>'+used+'</td></tr>';
+    tb += '<tr><td'+(d.today ? ' class="today"' : '')+'>'+dname(d.date)+(d.today && none ? ' (sin lecturas)' : d.today && !D.archive ? ' (hasta '+D.last+')' : '')+'</td><td>'+fh(sl/4)+'</td><td>'+fmt(sl/4*PIV.kw,0)+'</td><td>'+fh(pks/4)+'</td><td>'+used+'</td></tr>';
     if (d.carry && d.carry.length && !(d.today && pivDirty())) notes.push(dname(d.date)+': '+d.carry.map(p => 'P'+(p+1)).join(', ')); });
   h += tb + '</tbody></table>';
   if (notes.length) h += '<p class="pivsum">Siguen encendidos desde el día anterior (nadie marcó que se apagaron) &mdash; '+notes.join(' &middot; ')+'.</p>';
@@ -1399,13 +1444,15 @@ async function pivFetch(date){
 '''
 
 if __name__ == '__main__':
-    args, hist = [], []
+    args, hist, today = [], [], None
     it = iter(sys.argv[1:])
     for x in it:
         if x == '--history':
             hist.append(next(it, ''))
+        elif x == '--today':
+            today = next(it, None)
         elif x != '--snapshot':
             args.append(x)
     dest = args[1] if len(args) > 1 else os.path.join(HERE, 'live')
     build(args[0] if args else os.path.join(HERE, 'Output'), dest,
-          snapshot='--snapshot' in sys.argv, hist_dirs=hist, prev_page=os.path.join(dest, 'index.html'))
+          snapshot='--snapshot' in sys.argv, hist_dirs=hist, prev_page=os.path.join(dest, 'index.html'), today=today)
